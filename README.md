@@ -24,6 +24,9 @@ This amends the last commit of the current repository.
 
 - `-dryrun` and `-v` verbose flags.
 - set a default prefix via `$GITBRUTE_PREFIX`.
+- support for SHA-256 repositories, detected automatically.
+- refuses to amend signed commits, unless `-no-sign` is used to drop the
+  signature.
 - refactored code for profiling and benchmarking.
 - modernized for ease of maintenance to use some standard library additions.
 - improved mechanism for parallel trial exploration, increases performance

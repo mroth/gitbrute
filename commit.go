@@ -2,7 +2,11 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"hash"
 	"log"
 	"os/exec"
 	"regexp"
@@ -23,6 +27,19 @@ func currentHash() (string, error) {
 	return h, nil
 }
 
+// hashFuncFor returns the hash function that git used to produce the given full
+// length object name.
+func hashFuncFor(name string) (func() hash.Hash, error) {
+	switch len(name) {
+	case hex.EncodedLen(sha1.Size):
+		return sha1.New, nil
+	case hex.EncodedLen(sha256.Size):
+		return sha256.New, nil
+	default:
+		return nil, fmt.Errorf("unknown hash function for object name %q", name)
+	}
+}
+
 // extractMessage returns only the message portion of a commit object.
 func extractCommitMessage(obj []byte) ([]byte, error) {
 	_, after, ok := bytes.Cut(obj, []byte("\n\n"))
@@ -31,6 +48,29 @@ func extractCommitMessage(obj []byte) ([]byte, error) {
 	}
 	msg := after
 	return msg, nil
+}
+
+// signatureRx matches the signature headers of a commit object, including their
+// continuation lines.
+var signatureRx = regexp.MustCompile(`(?m)^gpgsig(-sha256)? .*\n( .*\n)*`)
+
+// cutSignature returns the commit object without any signature headers, and
+// reports whether there were any.
+func cutSignature(obj []byte) (unsigned []byte, found bool) {
+	header, msg, _ := bytes.Cut(obj, []byte("\n\n"))
+	header = append(bytes.Clone(header), '\n')
+	unsigned = signatureRx.ReplaceAll(header, nil)
+	found = len(unsigned) != len(header)
+	return append(append(unsigned, '\n'), msg...), found
+}
+
+// signsCommits reports whether git is configured to sign new commits.
+func signsCommits() (bool, error) {
+	out, err := exec.Command("git", "config", "--type=bool", "--default=false", "--get", "commit.gpgsign").Output()
+	if err != nil {
+		return false, fmt.Errorf("reading commit.gpgsign: %w", err)
+	}
+	return strconv.ParseBool(strings.TrimSpace(string(out)))
 }
 
 // date is a git date.

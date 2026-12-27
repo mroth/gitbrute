@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"crypto/sha1"
+	"crypto/sha256"
 	"fmt"
+	"hash"
 	"strconv"
 	"strings"
 	"testing"
@@ -31,7 +33,7 @@ func BenchmarkSolveParallel(b *testing.B) {
 	ctx := context.Background()
 
 	b.RunParallel(func(pb *testing.PB) {
-		c := newChecker(testObjBytes, testPrefix, testTS)
+		c := newChecker(testObjBytes, testPrefix, testTS, sha1.New)
 		genf := Explorer(0, 4)
 
 		for pb.Next() {
@@ -54,7 +56,7 @@ func BenchmarkSolveParallel(b *testing.B) {
 func BenchmarkCheck(b *testing.B) {
 	b.SetBytes(int64(len(testObjBytes)))
 
-	c := newChecker(testObjBytes, testPrefix, testTS)
+	c := newChecker(testObjBytes, testPrefix, testTS, sha1.New)
 	t := try{10, 10}
 	for b.Loop() {
 		c.check(t)
@@ -67,7 +69,7 @@ func BenchmarkCheckParallel(b *testing.B) {
 	b.SetBytes(int64(len(testObjBytes)))
 
 	b.RunParallel(func(pb *testing.PB) {
-		c := newChecker(testObjBytes, testPrefix, testTS)
+		c := newChecker(testObjBytes, testPrefix, testTS, sha1.New)
 		t := try{10, 10}
 		for pb.Next() {
 			_, _ = c.check(t)
@@ -86,7 +88,28 @@ func BenchmarkCheckMessageSize(b *testing.B) {
 	for _, size := range []int{0, 256, 1024, 4096} {
 		b.Run(fmt.Sprintf("size=%d", size), func(b *testing.B) {
 			obj := []byte(header + "\n\n" + strings.Repeat("x", size))
-			c := newChecker(obj, testPrefix, testTS)
+			c := newChecker(obj, testPrefix, testTS, sha1.New)
+			t := try{10, 10}
+			for b.Loop() {
+				c.check(t)
+			}
+		})
+	}
+}
+
+var testHashes = []struct {
+	name    string
+	newHash func() hash.Hash
+}{
+	{"sha1", sha1.New},
+	{"sha256", sha256.New},
+}
+
+// benchmark a check with each of the supported hash functions.
+func BenchmarkCheckHash(b *testing.B) {
+	for _, h := range testHashes {
+		b.Run("hash="+h.name, func(b *testing.B) {
+			c := newChecker(testObjBytes, testPrefix, testTS, h.newHash)
 			t := try{10, 10}
 			for b.Loop() {
 				c.check(t)
@@ -96,24 +119,34 @@ func BenchmarkCheckMessageSize(b *testing.B) {
 }
 
 // Verify that resuming from a saved state is equivalent to hashing the entire
-// object, for every alignment of the dates relative to the SHA-1 block size.
+// object, for every alignment of the dates relative to the hash block size.
 func Test_checker_check(t *testing.T) {
+	for _, h := range testHashes {
+		t.Run(h.name, func(t *testing.T) {
+			testCheckerCheck(t, h.newHash)
+		})
+	}
+}
+
+func testCheckerCheck(t *testing.T, newHash func() hash.Hash) {
 	// visit author dates out of order and repeatedly, to cover state reuse
 	tries := []try{{0, 0}, {3, 7}, {7, 3}, {500, 7}, {7, 500}, {0, 0}}
 
 	for _, name := range []string{"Roland", "Brad"} { // author, committer
-		for pad := range sha1.BlockSize {
+		for pad := range newHash().BlockSize() {
 			obj := strings.Replace(testObj, name, name+strings.Repeat("x", pad), 1)
-			c := newChecker([]byte(obj), testPrefix, testTS)
+			c := newChecker([]byte(obj), testPrefix, testTS, newHash)
 
 			for _, tr := range tries {
 				wantObj := strings.NewReplacer(
 					"1640342275", strconv.Itoa(testTS-tr.authorBehind),
 					"1640377083", strconv.Itoa(testTS-tr.commitBehind),
 				).Replace(obj)
-				want := sha1.Sum(fmt.Appendf(nil, "commit %d\x00%s", len(wantObj), wantObj))
+				h := newHash()
+				h.Write(fmt.Appendf(nil, "commit %d\x00%s", len(wantObj), wantObj))
+				want := h.Sum(nil)
 
-				c.wantPrefix = want[:]
+				c.wantPrefix = want
 				if _, ok := c.check(tr); !ok {
 					t.Errorf("%s name padded by %d: check(%+v) hashed to %x, want %x", name, pad, tr, c.sumBuf, want)
 				}
@@ -141,7 +174,7 @@ func Test_checker_matches(t *testing.T) {
 			{wrong, false},
 		}
 		for _, tt := range tests {
-			c := newChecker(testObjBytes, tt.prefix, testTS)
+			c := newChecker(testObjBytes, tt.prefix, testTS, sha1.New)
 			if got := c.matches(sum[:]); got != tt.want {
 				t.Errorf("prefix %q: matches(%s) = %v, want %v", tt.prefix, hexSum, got, tt.want)
 			}

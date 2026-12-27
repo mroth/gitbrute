@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha1"
 	"encoding"
 	"encoding/hex"
 	"fmt"
@@ -13,7 +12,7 @@ import (
 	"time"
 )
 
-func Solve(obj []byte, prefix string) solution {
+func Solve(obj []byte, prefix string, newHash func() hash.Hash) solution {
 	startUnix := time.Now().Unix() // ts to begin looking for matching commits
 
 	// NOTE: parentCtx could be extended to take a ctx in Solve function args to
@@ -26,7 +25,7 @@ func Solve(obj []byte, prefix string) solution {
 	winner := make(chan solution)
 	explorers := splitExplore(*cpu)
 	for _, exf := range explorers {
-		c := newChecker(obj, prefix, startUnix)
+		c := newChecker(obj, prefix, startUnix, newHash)
 		go solver(ctx, exf, c, winner)
 	}
 
@@ -88,7 +87,7 @@ type resumableHash interface {
 	encoding.BinaryUnmarshaler
 }
 
-func newChecker(obj []byte, prefix string, startUnix int64) checker {
+func newChecker(obj []byte, prefix string, startUnix int64, newHash func() hash.Hash) checker {
 	// an odd number of hex digits leaves only half of the final byte significant
 	lastMask := byte(0xff)
 	if len(prefix)%2 != 0 {
@@ -104,6 +103,8 @@ func newChecker(obj []byte, prefix string, startUnix int64) checker {
 	authorDate, adatei := getDate(blob, authorDateRx)
 	commitDate, cdatei := getDate(blob, committerDateRx)
 
+	hasher := newHash().(resumableHash)
+
 	return checker{
 		wantPrefix: wantPrefix,
 		lastMask:   lastMask,
@@ -113,9 +114,9 @@ func newChecker(obj []byte, prefix string, startUnix int64) checker {
 		commitDate: commitDate,
 		adatei:     adatei,
 		cdatei:     cdatei,
-		sumBuf:     make([]byte, sha1.Size),
-		hasher:     sha1.New().(resumableHash),
-		resumei:    cdatei - cdatei%sha1.BlockSize,
+		sumBuf:     make([]byte, hasher.Size()),
+		hasher:     hasher,
+		resumei:    cdatei - cdatei%hasher.BlockSize(),
 	}
 }
 
@@ -154,7 +155,7 @@ func (c *checker) authorState(authorBehind int) []byte {
 	c.hasher.Write(c.blob[:c.resumei])
 	state, err := c.hasher.MarshalBinary()
 	if err != nil {
-		panic(err) // unreachable, sha1 state can always be marshaled
+		panic(err) // unreachable, standard library hashes can always be marshaled
 	}
 	return state
 }
