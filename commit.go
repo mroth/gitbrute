@@ -33,6 +33,29 @@ func extractCommitMessage(obj []byte) ([]byte, error) {
 	return msg, nil
 }
 
+// signatureRx matches the signature headers of a commit object, including their
+// continuation lines.
+var signatureRx = regexp.MustCompile(`(?m)^gpgsig(-sha256)? .*\n( .*\n)*`)
+
+// cutSignature returns the commit object without any signature headers, and
+// reports whether there were any.
+func cutSignature(obj []byte) (unsigned []byte, found bool) {
+	header, msg, _ := bytes.Cut(obj, []byte("\n\n"))
+	header = append(bytes.Clone(header), '\n')
+	unsigned = signatureRx.ReplaceAll(header, nil)
+	found = len(unsigned) != len(header)
+	return append(append(unsigned, '\n'), msg...), found
+}
+
+// signsCommits reports whether git is configured to sign new commits.
+func signsCommits() (bool, error) {
+	out, err := exec.Command("git", "config", "--type=bool", "--default=false", "--get", "commit.gpgsign").Output()
+	if err != nil {
+		return false, fmt.Errorf("reading commit.gpgsign: %w", err)
+	}
+	return strconv.ParseBool(strings.TrimSpace(string(out)))
+}
+
 // date is a git date.
 type date struct {
 	n  int64 // unix seconds
