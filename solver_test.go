@@ -113,10 +113,37 @@ func Test_checker_check(t *testing.T) {
 				).Replace(obj)
 				want := sha1.Sum(fmt.Appendf(nil, "commit %d\x00%s", len(wantObj), wantObj))
 
-				c.wantHexPrefix = fmt.Appendf(nil, "%x", want)
+				c.wantPrefix = want[:]
 				if _, ok := c.check(tr); !ok {
-					t.Errorf("%s name padded by %d: check(%+v) hashed to %s, want %x", name, pad, tr, c.hexBuf, want)
+					t.Errorf("%s name padded by %d: check(%+v) hashed to %x, want %x", name, pad, tr, c.sumBuf, want)
 				}
+			}
+		}
+	}
+}
+
+func Test_checker_matches(t *testing.T) {
+	sum := sha1.Sum([]byte("test"))
+	hexSum := fmt.Sprintf("%x", sum)
+
+	for n := 1; n <= len(hexSum); n++ {
+		prefix := hexSum[:n]
+		// differs from prefix in only the final digit
+		digit, _ := strconv.ParseUint(prefix[n-1:], 16, 8)
+		wrong := prefix[:n-1] + strconv.FormatUint(digit^1, 16)
+
+		tests := []struct {
+			prefix string
+			want   bool
+		}{
+			{prefix, true},
+			{strings.ToUpper(prefix), true},
+			{wrong, false},
+		}
+		for _, tt := range tests {
+			c := newChecker(testObjBytes, tt.prefix, testTS)
+			if got := c.matches(sum[:]); got != tt.want {
+				t.Errorf("prefix %q: matches(%s) = %v, want %v", tt.prefix, hexSum, got, tt.want)
 			}
 		}
 	}

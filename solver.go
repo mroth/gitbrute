@@ -8,8 +8,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"hash"
+	"log"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -62,13 +62,13 @@ type try struct {
 }
 
 type checker struct {
-	wantHexPrefix []byte // desired hex prefix, lowercase
-	startUnix     int64  // time to begin search at
+	wantPrefix []byte // desired prefix, zero padded to a whole byte
+	lastMask   byte   // significant bits in final byte of wantPrefix
+	startUnix  int64  // time to begin search at
 
 	blob                   []byte // storage for mutating obj in place
 	authorDate, commitDate date   // original dates extracted from git header
 	adatei, cdatei         int    // index of date location in blob
-	hexBuf                 []byte // reusable buffer for hex encoding storage
 	sumBuf                 []byte // reusable buffer for digest storage
 
 	// Everything before the block containing the committer date varies only by
@@ -89,22 +89,33 @@ type resumableHash interface {
 }
 
 func newChecker(obj []byte, prefix string, startUnix int64) checker {
+	// an odd number of hex digits leaves only half of the final byte significant
+	lastMask := byte(0xff)
+	if len(prefix)%2 != 0 {
+		prefix += "0"
+		lastMask = 0xf0
+	}
+	wantPrefix, err := hex.DecodeString(prefix)
+	if err != nil {
+		log.Fatalf("invalid prefix: %v", err)
+	}
+
 	blob := fmt.Appendf(nil, "commit %d\x00%s", len(obj), obj)
 	authorDate, adatei := getDate(blob, authorDateRx)
 	commitDate, cdatei := getDate(blob, committerDateRx)
 
 	return checker{
-		wantHexPrefix: []byte(strings.ToLower(prefix)),
-		startUnix:     startUnix,
-		blob:          blob,
-		authorDate:    authorDate,
-		commitDate:    commitDate,
-		adatei:        adatei,
-		cdatei:        cdatei,
-		hexBuf:        make([]byte, hex.EncodedLen(sha1.Size)),
-		sumBuf:        make([]byte, sha1.Size),
-		hasher:        sha1.New().(resumableHash),
-		resumei:       cdatei - cdatei%sha1.BlockSize,
+		wantPrefix: wantPrefix,
+		lastMask:   lastMask,
+		startUnix:  startUnix,
+		blob:       blob,
+		authorDate: authorDate,
+		commitDate: commitDate,
+		adatei:     adatei,
+		cdatei:     cdatei,
+		sumBuf:     make([]byte, sha1.Size),
+		hasher:     sha1.New().(resumableHash),
+		resumei:    cdatei - cdatei%sha1.BlockSize,
 	}
 }
 
@@ -124,8 +135,14 @@ func (c *checker) check(t try) (newdate solution, ok bool) {
 	}
 	c.hasher.Write(c.blob[c.resumei:])
 	sum := c.hasher.Sum(c.sumBuf[:0])
-	hex.Encode(c.hexBuf, sum)
-	return newdate, bytes.HasPrefix(c.hexBuf, c.wantHexPrefix)
+	return newdate, c.matches(sum)
+}
+
+// matches reports whether sum begins with the desired prefix.
+func (c *checker) matches(sum []byte) bool {
+	last := len(c.wantPrefix) - 1
+	return bytes.HasPrefix(sum, c.wantPrefix[:last]) &&
+		sum[last]&c.lastMask == c.wantPrefix[last]
 }
 
 // authorState returns the saved hash state of blob[:resumei] for the author date
