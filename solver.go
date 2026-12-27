@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
+	"encoding"
 	"encoding/hex"
 	"fmt"
+	"hash"
 	"strconv"
 	"strings"
 	"time"
@@ -67,6 +69,23 @@ type checker struct {
 	authorDate, commitDate date   // original dates extracted from git header
 	adatei, cdatei         int    // index of date location in blob
 	hexBuf                 []byte // reusable buffer for hex encoding storage
+	sumBuf                 []byte // reusable buffer for digest storage
+
+	// Everything before the block containing the committer date varies only by
+	// author date, so its hash state is computed once per author date and then
+	// resumed for each committer date. Exploring n tries visits only ~sqrt(n)
+	// author dates, so nearly every try can resume from a saved state.
+	hasher       resumableHash
+	resumei      int      // index in blob to resume hashing from, block aligned
+	authorStates [][]byte // saved states of blob[:resumei], by authorBehind
+}
+
+// resumableHash is a hash that can save and restore its internal state, as
+// implemented by the hashes in the standard library.
+type resumableHash interface {
+	hash.Hash
+	encoding.BinaryMarshaler
+	encoding.BinaryUnmarshaler
 }
 
 func newChecker(obj []byte, prefix string, startUnix int64) checker {
@@ -83,17 +102,42 @@ func newChecker(obj []byte, prefix string, startUnix int64) checker {
 		adatei:        adatei,
 		cdatei:        cdatei,
 		hexBuf:        make([]byte, hex.EncodedLen(sha1.Size)),
+		sumBuf:        make([]byte, sha1.Size),
+		hasher:        sha1.New().(resumableHash),
+		resumei:       cdatei - cdatei%sha1.BlockSize,
 	}
 }
 
 func (c *checker) check(t try) (newdate solution, ok bool) {
+	for len(c.authorStates) <= t.authorBehind {
+		c.authorStates = append(c.authorStates, c.authorState(len(c.authorStates)))
+	}
+
 	// mutate blob in place, reusing structures to avoid allocation
 	newdate.author = date{c.startUnix - int64(t.authorBehind), c.authorDate.tz}
 	newdate.committer = date{c.startUnix - int64(t.commitBehind), c.commitDate.tz}
-	strconv.AppendInt(c.blob[:c.adatei], newdate.author.n, 10)
+	strconv.AppendInt(c.blob[:c.adatei], newdate.author.n, 10) // may extend past resumei
 	strconv.AppendInt(c.blob[:c.cdatei], newdate.committer.n, 10)
 
-	sum := sha1.Sum(c.blob)
-	hex.Encode(c.hexBuf, sum[:])
+	if err := c.hasher.UnmarshalBinary(c.authorStates[t.authorBehind]); err != nil {
+		panic(err) // unreachable, state was saved by the same hasher
+	}
+	c.hasher.Write(c.blob[c.resumei:])
+	sum := c.hasher.Sum(c.sumBuf[:0])
+	hex.Encode(c.hexBuf, sum)
 	return newdate, bytes.HasPrefix(c.hexBuf, c.wantHexPrefix)
+}
+
+// authorState returns the saved hash state of blob[:resumei] for the author date
+// that is authorBehind seconds before startUnix. It overwrites the author date
+// in blob.
+func (c *checker) authorState(authorBehind int) []byte {
+	strconv.AppendInt(c.blob[:c.adatei], c.startUnix-int64(authorBehind), 10)
+	c.hasher.Reset()
+	c.hasher.Write(c.blob[:c.resumei])
+	state, err := c.hasher.MarshalBinary()
+	if err != nil {
+		panic(err) // unreachable, sha1 state can always be marshaled
+	}
+	return state
 }

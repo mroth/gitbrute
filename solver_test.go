@@ -2,6 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/sha1"
+	"fmt"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -69,4 +73,51 @@ func BenchmarkCheckParallel(b *testing.B) {
 			_, _ = c.check(t)
 		}
 	})
+}
+
+// benchmark how the cost of a check scales with the size of the commit message,
+// which follows the dates and so must be hashed for every try.
+func BenchmarkCheckMessageSize(b *testing.B) {
+	header, _, ok := strings.Cut(testObj, "\n\n")
+	if !ok {
+		b.Fatal("testObj has no message")
+	}
+
+	for _, size := range []int{0, 256, 1024, 4096} {
+		b.Run(fmt.Sprintf("size=%d", size), func(b *testing.B) {
+			obj := []byte(header + "\n\n" + strings.Repeat("x", size))
+			c := newChecker(obj, testPrefix, testTS)
+			t := try{10, 10}
+			for b.Loop() {
+				c.check(t)
+			}
+		})
+	}
+}
+
+// Verify that resuming from a saved state is equivalent to hashing the entire
+// object, for every alignment of the dates relative to the SHA-1 block size.
+func Test_checker_check(t *testing.T) {
+	// visit author dates out of order and repeatedly, to cover state reuse
+	tries := []try{{0, 0}, {3, 7}, {7, 3}, {500, 7}, {7, 500}, {0, 0}}
+
+	for _, name := range []string{"Roland", "Brad"} { // author, committer
+		for pad := range sha1.BlockSize {
+			obj := strings.Replace(testObj, name, name+strings.Repeat("x", pad), 1)
+			c := newChecker([]byte(obj), testPrefix, testTS)
+
+			for _, tr := range tries {
+				wantObj := strings.NewReplacer(
+					"1640342275", strconv.Itoa(testTS-tr.authorBehind),
+					"1640377083", strconv.Itoa(testTS-tr.commitBehind),
+				).Replace(obj)
+				want := sha1.Sum(fmt.Appendf(nil, "commit %d\x00%s", len(wantObj), wantObj))
+
+				c.wantHexPrefix = fmt.Appendf(nil, "%x", want)
+				if _, ok := c.check(tr); !ok {
+					t.Errorf("%s name padded by %d: check(%+v) hashed to %s, want %x", name, pad, tr, c.hexBuf, want)
+				}
+			}
+		}
+	}
 }
