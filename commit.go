@@ -2,7 +2,11 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"hash"
 	"log"
 	"os/exec"
 	"regexp"
@@ -21,6 +25,19 @@ func currentHash() (string, error) {
 		h = h[:i]
 	}
 	return h, nil
+}
+
+// hashFuncFor returns the hash function that git used to produce the given full
+// length object name.
+func hashFuncFor(name string) (func() hash.Hash, error) {
+	switch len(name) {
+	case hex.EncodedLen(sha1.Size):
+		return sha1.New, nil
+	case hex.EncodedLen(sha256.Size):
+		return sha256.New, nil
+	default:
+		return nil, fmt.Errorf("unknown hash function for object name %q", name)
+	}
 }
 
 // extractMessage returns only the message portion of a commit object.

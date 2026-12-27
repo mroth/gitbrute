@@ -46,6 +46,11 @@ func main() {
 		return
 	}
 
+	newHash, err := hashFuncFor(hash)
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	// obtain the commit object
 	obj, err := exec.Command("git", "cat-file", "-p", hash).Output()
 	if err != nil {
@@ -72,7 +77,7 @@ func main() {
 	// search (forever) until a solution is found
 	logVerboseF("Beginning search for hash matching prefix `%v`", *prefix)
 	start := time.Now()
-	w := Solve(obj, *prefix)
+	w := Solve(obj, *prefix, newHash)
 	elapsed := time.Since(start)
 
 	// if -dryrun, show information and exit instead
@@ -93,12 +98,12 @@ func main() {
 
 	// git may not have written the commit we searched for, e.g. if a hook
 	// modified the message
-	newHash, err := currentHash()
+	amended, err := currentHash()
 	if err != nil {
 		log.Fatal(err)
 	}
-	if !strings.HasPrefix(newHash, wantPrefix) {
-		log.Fatalf("Amended commit %v doesn't match prefix %q. To undo: git reset --soft %v", newHash, wantPrefix, hash)
+	if !strings.HasPrefix(amended, wantPrefix) {
+		log.Fatalf("Amended commit %v doesn't match prefix %q. To undo: git reset --soft %v", amended, wantPrefix, hash)
 	}
 }
 
