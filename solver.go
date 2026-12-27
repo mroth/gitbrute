@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
+	"encoding"
 	"encoding/hex"
 	"fmt"
+	"hash"
+	"log"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -60,40 +62,99 @@ type try struct {
 }
 
 type checker struct {
-	wantHexPrefix []byte // desired hex prefix, lowercase
-	startUnix     int64  // time to begin search at
+	wantPrefix []byte // desired prefix, zero padded to a whole byte
+	lastMask   byte   // significant bits in final byte of wantPrefix
+	startUnix  int64  // time to begin search at
 
 	blob                   []byte // storage for mutating obj in place
 	authorDate, commitDate date   // original dates extracted from git header
 	adatei, cdatei         int    // index of date location in blob
-	hexBuf                 []byte // reusable buffer for hex encoding storage
+	sumBuf                 []byte // reusable buffer for digest storage
+
+	// Everything before the block containing the committer date varies only by
+	// author date, so its hash state is computed once per author date and then
+	// resumed for each committer date. Exploring n tries visits only ~sqrt(n)
+	// author dates, so nearly every try can resume from a saved state.
+	hasher       resumableHash
+	resumei      int      // index in blob to resume hashing from, block aligned
+	authorStates [][]byte // saved states of blob[:resumei], by authorBehind
+}
+
+// resumableHash is a hash that can save and restore its internal state, as
+// implemented by the hashes in the standard library.
+type resumableHash interface {
+	hash.Hash
+	encoding.BinaryMarshaler
+	encoding.BinaryUnmarshaler
 }
 
 func newChecker(obj []byte, prefix string, startUnix int64) checker {
+	// an odd number of hex digits leaves only half of the final byte significant
+	lastMask := byte(0xff)
+	if len(prefix)%2 != 0 {
+		prefix += "0"
+		lastMask = 0xf0
+	}
+	wantPrefix, err := hex.DecodeString(prefix)
+	if err != nil {
+		log.Fatalf("invalid prefix: %v", err)
+	}
+
 	blob := fmt.Appendf(nil, "commit %d\x00%s", len(obj), obj)
 	authorDate, adatei := getDate(blob, authorDateRx)
 	commitDate, cdatei := getDate(blob, committerDateRx)
 
 	return checker{
-		wantHexPrefix: []byte(strings.ToLower(prefix)),
-		startUnix:     startUnix,
-		blob:          blob,
-		authorDate:    authorDate,
-		commitDate:    commitDate,
-		adatei:        adatei,
-		cdatei:        cdatei,
-		hexBuf:        make([]byte, hex.EncodedLen(sha1.Size)),
+		wantPrefix: wantPrefix,
+		lastMask:   lastMask,
+		startUnix:  startUnix,
+		blob:       blob,
+		authorDate: authorDate,
+		commitDate: commitDate,
+		adatei:     adatei,
+		cdatei:     cdatei,
+		sumBuf:     make([]byte, sha1.Size),
+		hasher:     sha1.New().(resumableHash),
+		resumei:    cdatei - cdatei%sha1.BlockSize,
 	}
 }
 
 func (c *checker) check(t try) (newdate solution, ok bool) {
+	for len(c.authorStates) <= t.authorBehind {
+		c.authorStates = append(c.authorStates, c.authorState(len(c.authorStates)))
+	}
+
 	// mutate blob in place, reusing structures to avoid allocation
 	newdate.author = date{c.startUnix - int64(t.authorBehind), c.authorDate.tz}
 	newdate.committer = date{c.startUnix - int64(t.commitBehind), c.commitDate.tz}
-	strconv.AppendInt(c.blob[:c.adatei], newdate.author.n, 10)
+	strconv.AppendInt(c.blob[:c.adatei], newdate.author.n, 10) // may extend past resumei
 	strconv.AppendInt(c.blob[:c.cdatei], newdate.committer.n, 10)
 
-	sum := sha1.Sum(c.blob)
-	hex.Encode(c.hexBuf, sum[:])
-	return newdate, bytes.HasPrefix(c.hexBuf, c.wantHexPrefix)
+	if err := c.hasher.UnmarshalBinary(c.authorStates[t.authorBehind]); err != nil {
+		panic(err) // unreachable, state was saved by the same hasher
+	}
+	c.hasher.Write(c.blob[c.resumei:])
+	sum := c.hasher.Sum(c.sumBuf[:0])
+	return newdate, c.matches(sum)
+}
+
+// matches reports whether sum begins with the desired prefix.
+func (c *checker) matches(sum []byte) bool {
+	last := len(c.wantPrefix) - 1
+	return bytes.HasPrefix(sum, c.wantPrefix[:last]) &&
+		sum[last]&c.lastMask == c.wantPrefix[last]
+}
+
+// authorState returns the saved hash state of blob[:resumei] for the author date
+// that is authorBehind seconds before startUnix. It overwrites the author date
+// in blob.
+func (c *checker) authorState(authorBehind int) []byte {
+	strconv.AppendInt(c.blob[:c.adatei], c.startUnix-int64(authorBehind), 10)
+	c.hasher.Reset()
+	c.hasher.Write(c.blob[:c.resumei])
+	state, err := c.hasher.MarshalBinary()
+	if err != nil {
+		panic(err) // unreachable, sha1 state can always be marshaled
+	}
+	return state
 }

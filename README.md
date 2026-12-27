@@ -36,19 +36,19 @@ chores.
 
 ## Performance
 
-On my personal laptop (MacBook M2 Pro), I get a roughly ~15x throughput increase
+On my personal laptop (MacBook M2 Pro), I get a roughly ~25x throughput increase
 as a result of the various optimizations:
 
 | bradfitz/gitbrute | mroth/gitbrute |
 |-------------------|----------------|
-|       3.1M op/sec |   47.8M op/sec |
+|       3.1M op/sec |     78M op/sec |
 
 At this speed, 1-5 character prefixes are pretty much instant, and a 6 character
-prefix takes ~100-500ms.
+prefix takes ~60-300ms.
 
 _If you really want to make your coworkers hate you, this can typically generate
 7 character prefixes (the total length of a git short sha as displayed in most
-GitHub tooling) in ~15-30 seconds._
+GitHub tooling) in ~1-5 seconds._
 
 [upstream]: https://github.com/bradfitz/gitbrute/
 [ref]: https://github.com/mroth/gitbrute/pull/1
